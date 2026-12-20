@@ -16,6 +16,7 @@ body {
   font-family: 'Press Start 2P', monospace;
   font-size: 12px;
   line-height: 1.65;
+  overflow-x: hidden;
   color: var(--ink);
   background-color: var(--bg-page);
   background-image:
@@ -627,6 +628,10 @@ body {
   align-items: start;
 }
 
+.hub-grid > * {
+  min-width: 0;
+}
+
 .hub-panel {
   max-width: none;
 }
@@ -909,6 +914,10 @@ body {
   justify-content: center;
   align-items: start;
   gap: 14px;
+}
+
+.arena-grid > * {
+  min-width: 0;
 }
 
 .arena-side {

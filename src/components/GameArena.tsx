@@ -80,6 +80,8 @@ export function GameArena({ mode, theme, onExitToHub }: GameArenaProps) {
   const [isNewRecord, setIsNewRecord] = useState(false);
   const [eventBanner, setEventBanner] = useState<string | null>(null);
   const bannerTimerRef = useRef<number | null>(null);
+  const skipUnmountSaveRef = useRef(false);
+  const soundEnabled = profile?.settings?.sound ?? true;
 
   const settingsRef = useRef({
     sound: profile?.settings?.sound ?? true,
@@ -183,7 +185,14 @@ export function GameArena({ mode, theme, onExitToHub }: GameArenaProps) {
     return () => {
       cancelAnimationFrame(rafId);
       if (bannerTimerRef.current) window.clearTimeout(bannerTimerRef.current);
-      // Best-effort save when unmounting while game is still active
+      // Avoid duplicate writes when user already clicked Save & Exit or restarted
+      if (skipUnmountSaveRef.current) return;
+      // Avoid spurious Firestore writes during React StrictMode remounts on fresh games
+      const hasProgress =
+        engine.score > 0 ||
+        engine.lines > 0 ||
+        engine.board.some((row) => row.some((cell) => cell !== 0));
+      if (!hasProgress) return;
       const snap = engine.serializeState();
       if (snap) {
         void persistGameState(snap);
@@ -245,14 +254,8 @@ export function GameArena({ mode, theme, onExitToHub }: GameArenaProps) {
 
       const key = e.key.toLowerCase();
       if (
-        [
-          'arrowleft',
-          'arrowright',
-          'arrowdown',
-          'arrowup',
-          ' ',
-          'spacebar',
-        ].includes(key)
+        ['arrowleft', 'arrowright', 'arrowdown', 'arrowup'].includes(key) ||
+        (engine.phase === 'PLAYING' && (key === ' ' || key === 'spacebar'))
       ) {
         e.preventDefault();
       }
@@ -337,6 +340,7 @@ export function GameArena({ mode, theme, onExitToHub }: GameArenaProps) {
   };
 
   const handleSaveAndExit = async () => {
+    skipUnmountSaveRef.current = true;
     setSaving(true);
     try {
       await saveCurrentState();
@@ -400,7 +404,7 @@ export function GameArena({ mode, theme, onExitToHub }: GameArenaProps) {
             className="chip-btn"
             onClick={handleToggleSound}
           >
-            SFX: {settingsRef.current.sound ? 'ON' : 'OFF'}
+            SFX: {soundEnabled ? 'ON' : 'OFF'}
           </button>
           <button
             type="button"

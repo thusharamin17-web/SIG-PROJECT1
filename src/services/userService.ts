@@ -10,6 +10,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
@@ -29,6 +30,125 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   volume: 0.7,
   vibration: true,
 };
+
+/**
+ * Firestore-safe representation of SavedGameState.
+ * Cloud Firestore forbids nested arrays (`number[][]`), so `board` is stored
+ * as compact row strings (e.g. "0000123000" per row).
+ */
+interface FirestoreSavedGameState {
+  boardRows: string[];
+  score: number;
+  level: number;
+  lines: number;
+  combo: number;
+  holdPiece: string | null;
+  nextPieces: string[];
+  activePiece?: {
+    type: string;
+    x: number;
+    y: number;
+    rotation: number;
+  } | null;
+}
+
+function encodeSavedGameState(
+  state: SavedGameState | null
+): FirestoreSavedGameState | null {
+  if (!state) return null;
+  return {
+    boardRows: state.board.map((row) =>
+      row.map((cell) => (cell >= 0 && cell <= 7 ? String(cell) : '0')).join('')
+    ),
+    score: Math.max(0, Math.floor(state.score || 0)),
+    level: Math.max(1, Math.floor(state.level || 1)),
+    lines: Math.max(0, Math.floor(state.lines || 0)),
+    combo: typeof state.combo === 'number' ? Math.floor(state.combo) : -1,
+    holdPiece: state.holdPiece ?? null,
+    nextPieces: Array.isArray(state.nextPieces) ? state.nextPieces : [],
+    activePiece: state.activePiece ? { ...state.activePiece } : null,
+  };
+}
+
+function decodeSavedGameState(raw: unknown): SavedGameState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Partial<FirestoreSavedGameState> & {
+    board?: unknown;
+  };
+
+  let board: number[][] = [];
+  if (Array.isArray(obj.boardRows)) {
+    board = obj.boardRows.map((rowStr) =>
+      typeof rowStr === 'string'
+        ? rowStr.split('').map((ch) => {
+            const n = Number(ch);
+            return n >= 0 && n <= 7 ? n : 0;
+          })
+        : []
+    );
+  } else if (Array.isArray(obj.board)) {
+    board = obj.board.map((row) =>
+      Array.isArray(row)
+        ? row.map((v) => (typeof v === 'number' && v >= 0 && v <= 7 ? v : 0))
+        : []
+    );
+  } else {
+    return null;
+  }
+
+  return {
+    board,
+    score: typeof obj.score === 'number' ? obj.score : 0,
+    level: typeof obj.level === 'number' ? obj.level : 1,
+    lines: typeof obj.lines === 'number' ? obj.lines : 0,
+    combo: typeof obj.combo === 'number' ? obj.combo : -1,
+    holdPiece: typeof obj.holdPiece === 'string' ? obj.holdPiece : null,
+    nextPieces: Array.isArray(obj.nextPieces)
+      ? obj.nextPieces.filter((p): p is string => typeof p === 'string')
+      : [],
+    activePiece:
+      obj.activePiece &&
+      typeof obj.activePiece === 'object' &&
+      typeof obj.activePiece.type === 'string' &&
+      typeof obj.activePiece.x === 'number' &&
+      typeof obj.activePiece.y === 'number' &&
+      typeof obj.activePiece.rotation === 'number'
+        ? {
+            type: obj.activePiece.type,
+            x: obj.activePiece.x,
+            y: obj.activePiece.y,
+            rotation: obj.activePiece.rotation,
+          }
+        : null,
+  };
+}
+
+function hydrateUserProfile(raw: Record<string, unknown>): UserProfile {
+  const settingsRaw = (raw.settings ?? {}) as Partial<UserSettings>;
+  return {
+    username: typeof raw.username === 'string' ? raw.username : 'Trainer',
+    highScore: typeof raw.highScore === 'number' ? raw.highScore : 0,
+    bestLevel: typeof raw.bestLevel === 'number' ? raw.bestLevel : 1,
+    totalLines: typeof raw.totalLines === 'number' ? raw.totalLines : 0,
+    savedGameState: decodeSavedGameState(raw.savedGameState),
+    settings: {
+      sound:
+        typeof settingsRaw.sound === 'boolean'
+          ? settingsRaw.sound
+          : DEFAULT_USER_SETTINGS.sound,
+      volume:
+        typeof settingsRaw.volume === 'number' &&
+        Number.isFinite(settingsRaw.volume)
+          ? Math.min(1, Math.max(0, settingsRaw.volume))
+          : DEFAULT_USER_SETTINGS.volume,
+      vibration:
+        typeof settingsRaw.vibration === 'boolean'
+          ? settingsRaw.vibration
+          : DEFAULT_USER_SETTINGS.vibration,
+    },
+    updatedAt: (raw.updatedAt as UserProfile['updatedAt']) ?? null,
+  };
+}
 
 function requireDb() {
   if (!db) {
@@ -69,7 +189,7 @@ export async function createUserProfile(
 
   await setDoc(getUserDocRef(uid), initialData);
 
-  // Best-effort sync to public leaderboard (non-blocking if rules aren't deployed yet)
+  // Best-effort seed to public leaderboard (non-blocking if rules aren't deployed yet)
   try {
     await setDoc(getLeaderboardDocRef(uid), {
       username: cleanName,
@@ -99,7 +219,7 @@ export async function createUserProfile(
 export async function getUserProfile(uid: string): Promise<UserProfile | null> {
   const snap = await getDoc(getUserDocRef(uid));
   if (!snap.exists()) return null;
-  return snap.data() as UserProfile;
+  return hydrateUserProfile(snap.data() as Record<string, unknown>);
 }
 
 /**
@@ -114,7 +234,11 @@ export function subscribeToUserProfile(
   return onSnapshot(
     getUserDocRef(uid),
     (snap) => {
-      onData(snap.exists() ? (snap.data() as UserProfile) : null);
+      onData(
+        snap.exists()
+          ? hydrateUserProfile(snap.data() as Record<string, unknown>)
+          : null
+      );
     },
     (error) => {
       onError?.(error);
@@ -145,21 +269,22 @@ export async function updateUserSettings(
 }
 
 /**
- * Saves or clears the in-progress Tetris game state snapshot.
+ * Saves or clears the in-progress Tetris game state snapshot using flat row strings
+ * so Cloud Firestore accepts it without nested-array errors.
  */
 export async function saveGameState(
   uid: string,
   savedGameState: SavedGameState | null
 ): Promise<void> {
   await updateDoc(getUserDocRef(uid), {
-    savedGameState,
+    savedGameState: encodeSavedGameState(savedGameState),
     updatedAt: serverTimestamp(),
   });
 }
 
 /**
- * Updates cumulative stats after a game ends and mirrors the best score to `leaderboard/{uid}`.
- * Enforces monotonic highScore, bestLevel, and totalLines to match Firestore security rules.
+ * Atomically updates cumulative stats on `users/{uid}` and mirrors the best score
+ * to `leaderboard/{uid}` using a Firestore writeBatch.
  */
 export async function recordGameResult(
   uid: string,
@@ -175,7 +300,8 @@ export async function recordGameResult(
   const nextTotalLines = currentProfile.totalLines + safeLines;
   const isNewHighScore = safeScore > currentProfile.highScore;
 
-  await updateDoc(getUserDocRef(uid), {
+  const batch = writeBatch(requireDb());
+  batch.update(getUserDocRef(uid), {
     highScore: nextHighScore,
     bestLevel: nextBestLevel,
     totalLines: nextTotalLines,
@@ -183,7 +309,7 @@ export async function recordGameResult(
     updatedAt: serverTimestamp(),
   });
 
-  await setDoc(
+  batch.set(
     getLeaderboardDocRef(uid),
     {
       username: currentProfile.username,
@@ -194,6 +320,8 @@ export async function recordGameResult(
     },
     { merge: true }
   );
+
+  await batch.commit();
 
   return {
     isNewHighScore,

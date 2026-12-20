@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
+import { retroAudio } from '../game/audio';
 import { DialogBox } from './DialogBox';
 import { PixelButton } from './PixelButton';
 
@@ -126,7 +127,11 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
               step={0.05}
               value={volumeDraft}
               className="pixel-range"
-              onChange={(e) => setVolumeDraft(parseFloat(e.target.value))}
+              onChange={(e) => {
+                const next = parseFloat(e.target.value);
+                setVolumeDraft(next);
+                retroAudio.updateSettings({ volume: next });
+              }}
               onMouseUp={() => handleCommitVolume(volumeDraft)}
               onTouchEnd={() => handleCommitVolume(volumeDraft)}
               onKeyUp={() => handleCommitVolume(volumeDraft)}
