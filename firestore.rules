@@ -1,0 +1,197 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: users
+// Document ID: {uid} (Firebase Auth UID of the owning player)
+// Fields:
+//   - username: string (required, 2..24 chars, must contain non-whitespace)
+//   - highScore: int (required, >= 0, non-decreasing on update)
+//   - bestLevel: int (required, >= 1, non-decreasing on update)
+//   - totalLines: int (required, >= 0, non-decreasing on update)
+//   - savedGameState: null | map (required, max 32 top-level keys when map)
+//   - settings: map (required, required keys: { sound: bool, vibration: bool },
+//                    optional key: { volume: number in [0, 1] }, no extra keys)
+//   - updatedAt: timestamp (required, must equal request.time on create/update)
+//
+// Collection: leaderboard
+// Document ID: {uid} (Firebase Auth UID of the owning player)
+// Fields:
+//   - username: string (required, 2..24 chars, must contain non-whitespace)
+//   - highScore: int (required, >= 0, non-decreasing on update)
+//   - bestLevel: int (required, >= 1, non-decreasing on update)
+//   - totalLines: int (required, >= 0, non-decreasing on update)
+//   - updatedAt: timestamp (required, must equal request.time on create/update)
+//
+// All other collections/documents are denied by default.
+// Zero cross-document get()/exists()/getAfter() calls are used so every
+// rule evaluation is O(1) with zero extra Firestore read billing.
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request comes from an authenticated user
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the document path {uid}
+    function isOwner(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    // Validate that the resulting document contains all required fields
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the resulting document contains only allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate username: string, 2..24 chars, non-empty / not whitespace-only
+    function isValidUsername(username) {
+      return username is string &&
+             username.size() >= 2 &&
+             username.size() <= 24 &&
+             username.matches('.*\\S.*');
+    }
+
+    // Validate settings map: required { sound: bool, vibration: bool }, optional { volume: number 0..1 }
+    function isValidSettings(settings) {
+      return settings is map &&
+             settings.keys().hasAll(['sound', 'vibration']) &&
+             settings.keys().hasOnly(['sound', 'vibration', 'volume']) &&
+             settings.sound is bool &&
+             settings.vibration is bool &&
+             (!('volume' in settings) ||
+              (settings.volume is number &&
+               settings.volume >= 0 &&
+               settings.volume <= 1));
+    }
+
+    // Validate savedGameState: null (cleared) or bounded map (snapshot)
+    function isValidSavedGameState(state) {
+      return state == null ||
+             (state is map && state.size() <= 32);
+    }
+
+    // Validate timestamp matches Firestore server time
+    function isServerTime(ts) {
+      return ts is timestamp && ts == request.time;
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function userFields() {
+      return [
+        'username',
+        'highScore',
+        'bestLevel',
+        'totalLines',
+        'savedGameState',
+        'settings',
+        'updatedAt'
+      ];
+    }
+
+    function isValidUser(data) {
+      return hasRequiredFields(userFields()) &&
+             hasOnlyAllowedFields(userFields()) &&
+             isValidUsername(data.username) &&
+             data.highScore is int && data.highScore >= 0 &&
+             data.bestLevel is int && data.bestLevel >= 1 &&
+             data.totalLines is int && data.totalLines >= 0 &&
+             isValidSavedGameState(data.savedGameState) &&
+             isValidSettings(data.settings) &&
+             isServerTime(data.updatedAt);
+    }
+
+    function leaderboardFields() {
+      return [
+        'username',
+        'highScore',
+        'bestLevel',
+        'totalLines',
+        'updatedAt'
+      ];
+    }
+
+    function isValidLeaderboardEntry(data) {
+      return hasRequiredFields(leaderboardFields()) &&
+             hasOnlyAllowedFields(leaderboardFields()) &&
+             isValidUsername(data.username) &&
+             data.highScore is int && data.highScore >= 0 &&
+             data.bestLevel is int && data.bestLevel >= 1 &&
+             data.totalLines is int && data.totalLines >= 0 &&
+             isServerTime(data.updatedAt);
+    }
+
+    // Prevent regression of monotonic gameplay statistics on update
+    function statsDidNotDecrease() {
+      return request.resource.data.highScore >= resource.data.highScore &&
+             request.resource.data.bestLevel >= resource.data.bestLevel &&
+             request.resource.data.totalLines >= resource.data.totalLines;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{uid} {
+      // Strictly allow reading only the authenticated user's own document
+      allow get: if isOwner(uid);
+
+      // Disallow listing or querying user documents
+      allow list: if false;
+
+      // Create: owner only, full schema + server timestamp validation
+      allow create: if isOwner(uid) &&
+                       isValidUser(request.resource.data);
+
+      // Update: owner only; supports partial updates (e.g., settings + updatedAt,
+      // savedGameState + updatedAt, or stats + updatedAt) because
+      // request.resource.data reflects the post-merge document state.
+      // Full schema validation and non-decreasing stat checks apply.
+      allow update: if isOwner(uid) &&
+                       isValidUser(request.resource.data) &&
+                       statsDidNotDecrease();
+
+      // Disallow document deletion
+      allow delete: if false;
+    }
+
+    match /leaderboard/{uid} {
+      // Allow authenticated players to read/query the Global Top 10 Leaderboard
+      allow read: if isAuthenticated();
+
+      // Create: owner only, exact schema + server timestamp validation
+      allow create: if isOwner(uid) &&
+                       isValidLeaderboardEntry(request.resource.data);
+
+      // Update: owner only, full schema validation + non-decreasing stats
+      allow update: if isOwner(uid) &&
+                       isValidLeaderboardEntry(request.resource.data) &&
+                       statsDidNotDecrease();
+
+      // Disallow document deletion
+      allow delete: if false;
+    }
+
+    // Default deny all other collections and documents
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

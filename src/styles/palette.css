@@ -1,0 +1,56 @@
+/* Default: Dark retro-modern Pokémon GBA palette */
+:root,
+[data-theme="gba"] {
+  --bg-page: #0b1020;
+  --bg-page-accent: #141d38;
+  --bg-grid-line: rgba(102, 138, 255, 0.08);
+  --bg-panel: #161f38;
+  --bg-panel-alt: #1f2b4d;
+  --bg-input: #0e1426;
+  --border-outer: #050811;
+  --border-inner: #f8d030;
+  --border-subtle: #354675;
+  --ink: #f8f6ea;
+  --ink-muted: #9eb0d8;
+  --ink-dark: #101522;
+  --accent-red: #e5422f;
+  --accent-red-dark: #9f2518;
+  --accent-blue: #3b82f6;
+  --accent-green: #4ade80;
+  --accent-yellow: #f8d030;
+  --accent-yellow-dark: #b98f0c;
+  --danger-bg: #3b1218;
+  --danger-border: #f05252;
+  --success-bg: #102f20;
+  --success-border: #4ade80;
+  --shadow-hard: 6px 6px 0px #04070e;
+  --shadow-btn: 0px 4px 0px #050811;
+}
+
+/* Optional toggle: Classic 4-shade Game Boy DMG palette */
+[data-theme="dmg"] {
+  --bg-page: #0f380f;
+  --bg-page-accent: #1b4d1b;
+  --bg-grid-line: rgba(155, 188, 15, 0.12);
+  --bg-panel: #8bac0f;
+  --bg-panel-alt: #9bbc0f;
+  --bg-input: #9bbc0f;
+  --border-outer: #0f380f;
+  --border-inner: #306230;
+  --border-subtle: #306230;
+  --ink: #0f380f;
+  --ink-muted: #264d26;
+  --ink-dark: #0f380f;
+  --accent-red: #306230;
+  --accent-red-dark: #0f380f;
+  --accent-blue: #0f380f;
+  --accent-green: #306230;
+  --accent-yellow: #9bbc0f;
+  --accent-yellow-dark: #306230;
+  --danger-bg: #306230;
+  --danger-border: #0f380f;
+  --success-bg: #9bbc0f;
+  --success-border: #0f380f;
+  --shadow-hard: 6px 6px 0px #071e07;
+  --shadow-btn: 0px 4px 0px #071e07;
+}
